@@ -1,0 +1,79 @@
+"""Phased light curve for 3548 Eurybates (ALCDEF file) - white style, English labels."""
+import numpy as np, matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+# ---------------- settings ----------------
+FN    = FN = "ALCDEF_period_solution_3548_2025.txt"
+OUT   = "phased_light_curve_3548_2025.png"
+"""numero do asteroide_ano observado"""
+YEAR  = 2025
+P_H   = 8.705007          # period (hours)
+JD0   = 2460740.504313    # epoch JD0 (light-time corrected)
+ORDER = 4                 # Fourier series order
+# ------------------------------------------
+P = P_H / 24.0
+
+# ---- parse ALCDEF (one zero-point offset per block; blocks of same date+filter share colour/legend) ----
+blocks, cur = [], None
+for line in open(FN):
+    line = line.strip()
+    if line == "STARTMETADATA": cur = {"meta": {}, "d": []}
+    elif line == "ENDDATA": blocks.append(cur); cur = None
+    elif line.startswith("DATA="):
+        jd, m, e = line[5:].split("|"); cur["d"].append((float(jd), float(m), float(e)))
+    elif "=" in line and cur is not None and line != "ENDMETADATA":
+        k, v = line.split("=", 1); cur["meta"].setdefault(k, v)
+
+keys = sorted({(b["meta"]["SESSIONDATE"], b["meta"]["FILTER"]) for b in blocks})
+T, M, E, S, G = [], [], [], [], []
+for bi, b in enumerate(blocks):
+    ltc = float(b["meta"]["LTCDAYS"])
+    idx = keys.index((b["meta"]["SESSIONDATE"], b["meta"]["FILTER"]))
+    for jd, m, e in b["d"]:
+        T.append(jd + ltc); M.append(m); E.append(e); S.append(bi); G.append(idx)
+T, M, E, S, G = map(np.array, (T, M, E, S, G))
+ph = ((T - JD0) / P) % 1.0
+
+# ---- joint fit: Fourier series + one offset per block ----
+def fourier(x, k):
+    cols = []
+    for n in range(1, k + 1):
+        cols += [np.sin(2*np.pi*n*x), np.cos(2*np.pi*n*x)]
+    return np.column_stack(cols)
+
+ns = len(blocks)
+A = np.column_stack([fourier(ph, ORDER)] + [(S == i).astype(float) for i in range(ns)])
+w = 1.0 / E
+coef, *_ = np.linalg.lstsq(A * w[:, None], M * w, rcond=None)
+off = coef[2*ORDER:]
+off = off - np.average(off)
+Mn = M - off[S]
+Mn -= np.average(Mn, weights=w**2)                   # m - M0
+xs = np.linspace(0, 1, 1000)
+fit = fourier(xs, ORDER) @ coef[:2*ORDER]
+fit -= np.average(fit)
+
+# ---- plot ----
+markers = ["o", "^", "s", "D", "P", "v", "<", ">", "X", "h"]
+colors = plt.get_cmap("tab10").colors
+fig, ax = plt.subplots(figsize=(10.2, 6.6), dpi=200)
+for i, (date, filt) in enumerate(keys):
+    k = G == i
+    ax.errorbar(ph[k], Mn[k], yerr=E[k], fmt=markers[i % 10], ms=4, color=colors[i % 10],
+                ecolor=colors[i % 10], elinewidth=0.9, capsize=2, alpha=0.8,
+                label=date)                           # date only (no filter)
+ax.plot(xs, fit, color="black", lw=3.5, label=f"{ORDER}th-order fit", zorder=5)
+ax.set_xlim(0, 1); ax.invert_yaxis()
+ax.set_xlabel("Rotational phase", fontsize=14)
+ax.set_ylabel("Relative magnitude (mag)", fontsize=14)
+ax.set_title(f"Phased Light Curve: 3548 Eurybates ({YEAR})", fontsize=17, pad=10)
+ax.grid(alpha=0.3); ax.tick_params(labelsize=11)
+
+h, l = ax.get_legend_handles_labels()
+order = [l.index(f"{ORDER}th-order fit")] + [i for i, x in enumerate(l) if x[0] == "2"]
+fig.legend([h[i] for i in order], [l[i] for i in order], loc="lower center", ncol=4,
+           fontsize=9, frameon=True, bbox_to_anchor=(0.5, 0.0))
+fig.tight_layout(rect=(0, 0.1, 1, 1))
+fig.savefig(OUT, facecolor="white")
+print(len(T), "points,", len(keys), "sessions; rms =", round(float(np.sqrt(np.mean((Mn - np.interp(ph, xs, fit))**2))), 4))
